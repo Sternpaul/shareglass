@@ -12,7 +12,7 @@ DEST="Vendor/MobileVLCKit.xcframework"
 STAMP="Vendor/.vlckit-version"
 
 if [[ -d "$DEST" && "$(cat "$STAMP" 2>/dev/null)" == "$VERSION" ]]; then
-  echo "MobileVLCKit $VERSION already present."
+  echo "MobileVLCKit ${VERSION} already present."
   exit 0
 fi
 
@@ -20,7 +20,7 @@ mkdir -p Vendor
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-echo "Downloading MobileVLCKit $VERSION…"
+echo "Downloading MobileVLCKit ${VERSION}..."
 curl -fL --retry 3 -o "$TMP/vlckit.tar.xz" "$URL"
 
 if command -v sha256sum >/dev/null; then
@@ -39,4 +39,5 @@ mv "$TMP/MobileVLCKit-binary/MobileVLCKit.xcframework" "$DEST"
 # Debug symbols are not needed in the app and add ~100 MB to the CI cache.
 find "$DEST" -name dSYMs -type d -prune -exec rm -rf {} +
 echo "$VERSION" > "$STAMP"
-echo "MobileVLCKit $VERSION ready in $DEST"
+test -f "$DEST/Info.plist" || { echo "VLCKit extraction failed" >&2; exit 1; }
+echo "MobileVLCKit ${VERSION} ready in ${DEST}"
