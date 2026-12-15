@@ -1,31 +1,15 @@
 import SwiftUI
 
-/// Milestone 0 home screen: proves the app installs and both libraries work on the device.
-/// It is replaced by the real browser in milestone 1.
 struct RootView: View {
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    NavigationLink("Test SMB connection") { SMBLabView() }
-                    NavigationLink("Test VLC playback") { VLCLabView() }
-                } header: {
-                    Text("Lab")
-                } footer: {
-                    Text("Temporary screens for checking the setup on a real device.")
-                }
+    @Environment(AppModel.self) private var model
 
-                Section("About") {
-                    LabeledContent("App version", value: AppInfo.versionString)
-                    LabeledContent("VLCKit", value: AppInfo.vlcVersion)
-                    LabeledContent("SMB library", value: "AMSMB2 (libsmb2)")
-                }
+    var body: some View {
+        if model.session != nil, let config = model.config {
+            BrowserRootView(config: config)
+        } else {
+            NavigationStack {
+                ServerSetupView(existing: nil)
             }
-            .navigationTitle("Shareglass")
         }
     }
-}
-
-#Preview {
-    RootView()
 }
