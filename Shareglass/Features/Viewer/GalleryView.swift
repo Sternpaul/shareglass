@@ -1,79 +1,82 @@
 import AVFoundation
 import SwiftUI
+import UIKit
+
+/// Shared state of an open gallery. Pages read it to know whether they are current,
+/// and write to it to show or hide the controls.
+@MainActor
+@Observable
+final class GalleryState {
+    let items: [FileItem]
+    var currentIndex: Int
+    var chromeVisible = true
+    private(set) var isZoomed = false
+    @ObservationIgnored private var isScrubbing = false
+
+    /// Set by the pager: swiping is off while a page is zoomed or the seek bar is dragged.
+    @ObservationIgnored var onPagingLockChanged: ((Bool) -> Void)?
+
+    init(items: [FileItem], currentIndex: Int) {
+        self.items = items
+        self.currentIndex = currentIndex
+    }
+
+    var currentItem: FileItem? { items.indices.contains(currentIndex) ? items[currentIndex] : nil }
+
+    func isCurrent(_ item: FileItem) -> Bool { currentItem?.id == item.id }
+
+    func setZoomed(_ zoomed: Bool) {
+        guard zoomed != isZoomed else { return }
+        isZoomed = zoomed
+        onPagingLockChanged?(isZoomed || isScrubbing)
+    }
+
+    func setScrubbing(_ scrubbing: Bool) {
+        guard scrubbing != isScrubbing else { return }
+        isScrubbing = scrubbing
+        onPagingLockChanged?(isZoomed || isScrubbing)
+    }
+
+    func toggleChrome() {
+        withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
+    }
+
+    func hideChrome() {
+        guard chromeVisible else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { chromeVisible = false }
+    }
+}
 
 /// Full-screen pager over the photos and videos of a folder. Swipe left/right to move.
+/// The pager is UIKit (paging collection view with a zoom scroll view per page), the
+/// standard setup for photo viewers; SwiftUI's ScrollView fought the zoom gestures.
 struct GalleryView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    let items: [FileItem]
     let location: Location
-    private let startID: String
-
-    @State private var currentID: String?
-    @State private var chromeVisible = true
-    @State private var zoomedID: String?
+    @State private var state: GalleryState
 
     init(items: [FileItem], startAt item: FileItem, location: Location) {
-        self.items = items
         self.location = location
-        startID = item.id
-        _currentID = State(initialValue: item.id)
+        let index = items.firstIndex { $0.id == item.id } ?? 0
+        _state = State(initialValue: GalleryState(items: items, currentIndex: index))
     }
-
-    private var currentIndex: Int? { items.firstIndex { $0.id == currentID } }
-    private var currentItem: FileItem? { currentIndex.map { items[$0] } }
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(items) { item in
-                            page(for: item)
-                                .frame(width: geometry.size.width, height: geometry.size.height)
-                                .clipped()
-                                .id(item.id)
-                        }
-                    }
-                    .scrollTargetLayout()
-                }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: $currentID)
-                .scrollIndicators(.hidden)
-                .scrollDisabled(zoomedID != nil)
-                .onAppear { proxy.scrollTo(startID) }
-                .onChange(of: geometry.size) {
-                    // Keep the same page after rotation.
-                    if let currentID { proxy.scrollTo(currentID) }
-                }
+        GalleryPager(state: state, location: location, model: model)
+            .ignoresSafeArea()
+            .background(Color.black.ignoresSafeArea())
+            .overlay(alignment: .top) {
+                if state.chromeVisible { topBar.transition(.opacity) }
             }
-        }
-        .background(Color.black)
-        .ignoresSafeArea()
-        .overlay(alignment: .top) {
-            if chromeVisible { topBar.transition(.opacity) }
-        }
-        .statusBarHidden(!chromeVisible)
-        .onAppear(perform: activateAudio)
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
-        .onChange(of: currentID) {
-            zoomedID = nil
-            prefetchNeighbors()
-        }
-        .task { prefetchNeighbors() }
-    }
-
-    @ViewBuilder
-    private func page(for item: FileItem) -> some View {
-        let isCurrent = item.id == currentID
-        if item.kind.isVideo || item.kind == .audio {
-            VideoPage(item: item, location: location, isCurrent: isCurrent,
-                      chromeVisible: $chromeVisible, zoomedID: $zoomedID)
-        } else {
-            ImagePage(item: item, location: location, isCurrent: isCurrent,
-                      chromeVisible: $chromeVisible, zoomedID: $zoomedID)
-        }
+            // Constant, so the layout never changes while zooming.
+            .statusBarHidden(true)
+            .persistentSystemOverlays(.hidden)
+            .onAppear(perform: activateAudio)
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+            .onChange(of: state.currentIndex) { prefetchNeighbors() }
+            .task { prefetchNeighbors() }
     }
 
     private var topBar: some View {
@@ -88,11 +91,11 @@ struct GalleryView: View {
             }
             .accessibilityLabel("Close")
             VStack(alignment: .leading, spacing: 2) {
-                Text(currentItem?.name ?? "")
+                Text(state.currentItem?.name ?? "")
                     .font(.headline)
                     .lineLimit(1)
-                if let currentIndex, items.count > 1 {
-                    Text("\(currentIndex + 1) of \(items.count)")
+                if state.items.count > 1 {
+                    Text("\(state.currentIndex + 1) of \(state.items.count)")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
                 }
@@ -120,9 +123,10 @@ struct GalleryView: View {
     }
 
     private func prefetchNeighbors() {
-        guard let session = model.session, let index = currentIndex else { return }
-        for neighbor in [index + 1, index - 1, index + 2] where items.indices.contains(neighbor) {
-            let item = items[neighbor]
+        guard let session = model.session else { return }
+        let index = state.currentIndex
+        for neighbor in [index + 1, index - 1, index + 2] where state.items.indices.contains(neighbor) {
+            let item = state.items[neighbor]
             guard item.kind.isImage else { continue }
             Task(priority: .utility) {
                 _ = try? await ImageLoader.shared.image(for: item, in: location, session: session)
@@ -131,14 +135,139 @@ struct GalleryView: View {
     }
 }
 
+/// One page: a photo or a video/audio file.
+private struct GalleryPage: View {
+    let item: FileItem
+    let location: Location
+    let state: GalleryState
+
+    var body: some View {
+        if item.kind.isVideo || item.kind == .audio {
+            VideoPage(item: item, location: location, state: state)
+        } else {
+            ImagePage(item: item, location: location, state: state)
+        }
+    }
+}
+
+// MARK: - UIKit pager
+
+private struct GalleryPager: UIViewRepresentable {
+    let state: GalleryState
+    let location: Location
+    let model: AppModel
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state, location: location, model: model)
+    }
+
+    func makeUIView(context: Context) -> PagerCollectionView {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.minimumLineSpacing = 0
+        layout.minimumInteritemSpacing = 0
+        layout.sectionInset = .zero
+
+        let view = PagerCollectionView(frame: .zero, collectionViewLayout: layout)
+        view.pageIndex = state.currentIndex
+        view.isPagingEnabled = true
+        view.backgroundColor = .black
+        view.showsHorizontalScrollIndicator = false
+        view.showsVerticalScrollIndicator = false
+        view.contentInsetAdjustmentBehavior = .never
+        view.alwaysBounceVertical = false
+        // Paging only with one finger, so a pinch never moves the page.
+        view.panGestureRecognizer.maximumNumberOfTouches = 1
+        view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.cellID)
+        view.dataSource = context.coordinator
+        view.delegate = context.coordinator
+
+        state.onPagingLockChanged = { [weak view] locked in
+            view?.isScrollEnabled = !locked
+        }
+        return view
+    }
+
+    func updateUIView(_ view: PagerCollectionView, context: Context) {}
+
+    @MainActor
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+        static let cellID = "page"
+        let state: GalleryState
+        let location: Location
+        let model: AppModel
+
+        init(state: GalleryState, location: Location, model: AppModel) {
+            self.state = state
+            self.location = location
+            self.model = model
+        }
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            state.items.count
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.cellID, for: indexPath)
+            let item = state.items[indexPath.item]
+            cell.contentConfiguration = UIHostingConfiguration {
+                GalleryPage(item: item, location: location, state: state)
+                    .environment(model)
+                    // Fresh view state per file when a cell is reused.
+                    .id(item.id)
+            }
+            .margins(.all, 0)
+            cell.backgroundColor = .black
+            return cell
+        }
+
+        func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                            sizeForItemAt indexPath: IndexPath) -> CGSize {
+            collectionView.bounds.size
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard let pager = scrollView as? PagerCollectionView, scrollView.bounds.width > 0,
+                  !pager.isAdjustingLayout
+            else { return }
+            let index = Int((scrollView.contentOffset.x / scrollView.bounds.width).rounded())
+            let clamped = min(max(index, 0), state.items.count - 1)
+            if clamped != state.currentIndex {
+                state.currentIndex = clamped
+                pager.pageIndex = clamped
+            }
+        }
+    }
+}
+
+/// Keeps the current page when its size changes (first layout, rotation).
+private final class PagerCollectionView: UICollectionView {
+    var pageIndex = 0
+    private(set) var isAdjustingLayout = false
+    private var lastSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        if bounds.size != lastSize, bounds.width > 0 {
+            lastSize = bounds.size
+            isAdjustingLayout = true
+            collectionViewLayout.invalidateLayout()
+            super.layoutSubviews()
+            contentOffset = CGPoint(x: CGFloat(pageIndex) * bounds.width, y: 0)
+            isAdjustingLayout = false
+        } else {
+            super.layoutSubviews()
+        }
+    }
+}
+
+// MARK: - Photo page
+
 /// One photo: loads at screen size; pinch or double-tap to zoom, pan while zoomed.
 struct ImagePage: View {
     @Environment(AppModel.self) private var model
     let item: FileItem
     let location: Location
-    let isCurrent: Bool
-    @Binding var chromeVisible: Bool
-    @Binding var zoomedID: String?
+    let state: GalleryState
 
     @State private var image: UIImage?
     @State private var errorText: String?
@@ -149,28 +278,32 @@ struct ImagePage: View {
     }()
     @State private var zoom = ZoomController()
 
+    private var isCurrent: Bool { state.isCurrent(item) }
+
     var body: some View {
         ZStack {
             ZoomableView(
                 content: imageView,
                 aspect: image?.size,
                 controller: zoom,
-                onSingleTap: { withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() } },
-                onZoomBegan: hideChromeForZoom,
-                onZoomChanged: zoomChanged
+                onSingleTap: { state.toggleChrome() },
+                onZoomBegan: { state.hideChrome() },
+                onZoomChanged: { zoomed in state.setZoomed(zoomed) }
             )
             if image == nil {
-                if let errorText {
-                    VStack(spacing: 12) {
-                        Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
-                        Text(errorText).multilineTextAlignment(.center)
+                Group {
+                    if let errorText {
+                        VStack(spacing: 12) {
+                            Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
+                            Text(errorText).multilineTextAlignment(.center)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(32)
+                    } else {
+                        ProgressView().tint(.white)
                     }
-                    .foregroundStyle(.white)
-                    .padding(32)
-                    .allowsHitTesting(false)
-                } else {
-                    ProgressView().tint(.white)
                 }
+                .allowsHitTesting(false)
             }
         }
         .task(id: item.id) { await load() }
@@ -179,20 +312,9 @@ struct ImagePage: View {
             setImage(nil)
             zoom.reset()
         }
-        .onChange(of: isCurrent) { if !isCurrent { zoom.reset() } }
-    }
-
-    private func zoomChanged(_ zoomed: Bool) {
-        if zoomed {
-            zoomedID = item.id
-        } else if zoomedID == item.id {
-            zoomedID = nil
+        .onChange(of: isCurrent) {
+            if !isCurrent { zoom.reset() }
         }
-    }
-
-    /// Zooming uses the whole screen.
-    private func hideChromeForZoom() {
-        withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
     }
 
     private func setImage(_ newImage: UIImage?) {

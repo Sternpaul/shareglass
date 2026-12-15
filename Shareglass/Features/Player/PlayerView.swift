@@ -6,15 +6,16 @@ struct VideoPage: View {
     @Environment(AppModel.self) private var model
     let item: FileItem
     let location: Location
-    let isCurrent: Bool
-    @Binding var chromeVisible: Bool
-    @Binding var zoomedID: String?
+    let state: GalleryState
 
     @StateObject private var player = PlayerModel()
     @State private var hideTask: Task<Void, Never>?
     @State private var skipHint: String?
     @State private var zoom = ZoomController()
     @State private var isZoomed = false
+
+    private var isCurrent: Bool { state.isCurrent(item) }
+    private var chromeVisible: Bool { state.chromeVisible }
 
     var body: some View {
         ZStack {
@@ -30,7 +31,7 @@ struct VideoPage: View {
                     skip(point.x < width / 2 ? -10 : 10)
                     return true
                 },
-                onZoomBegan: hideChromeForZoom,
+                onZoomBegan: { state.hideChrome() },
                 onZoomChanged: zoomChanged
             )
 
@@ -93,6 +94,7 @@ struct VideoPage: View {
                 lengthMs: player.lengthMs,
                 timeMs: player.timeMs,
                 onScrubbing: { scrubbing in
+                    state.setScrubbing(scrubbing)
                     if scrubbing { hideTask?.cancel() } else { scheduleHide() }
                 },
                 onSeek: { player.seek(to: $0) }
@@ -199,21 +201,12 @@ struct VideoPage: View {
 
     private func zoomChanged(_ zoomed: Bool) {
         isZoomed = zoomed
-        if zoomed {
-            zoomedID = item.id
-        } else if zoomedID == item.id {
-            zoomedID = nil
-        }
-    }
-
-    /// Zooming uses the whole screen.
-    private func hideChromeForZoom() {
-        withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
+        state.setZoomed(zoomed)
     }
 
     private func toggleChrome() {
-        withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
-        if chromeVisible { scheduleHide() }
+        state.toggleChrome()
+        if state.chromeVisible { scheduleHide() }
     }
 
     private func scheduleHide() {
@@ -221,7 +214,7 @@ struct VideoPage: View {
         hideTask = Task {
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, isCurrent, player.isPlaying, item.kind.isVideo else { return }
-            withAnimation(.easeInOut(duration: 0.3)) { chromeVisible = false }
+            state.hideChrome()
         }
     }
 }
@@ -285,10 +278,20 @@ final class PlayerModel: ObservableObject {
     }
 
     let player = VLCMediaPlayer()
-    /// The view VLC draws into.
+    /// What the zoom view shows. VLC draws into `drawable` inside it, because VLC adds a
+    /// tap recognizer to the drawable's parent; this parent takes no touches, so taps
+    /// reach our own controls.
     let surface: UIView = {
         let view = UIView()
         view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
+        return view
+    }()
+    private let drawable: UIView = {
+        let view = UIView()
+        view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         return view
     }()
 
@@ -310,7 +313,9 @@ final class PlayerModel: ObservableObject {
     private var fileName = ""
 
     init() {
-        player.drawable = surface
+        drawable.frame = surface.bounds
+        surface.addSubview(drawable)
+        player.drawable = drawable
     }
 
     func start(url: URL, user: String, password: String, domain: String) {
@@ -318,6 +323,8 @@ final class PlayerModel: ObservableObject {
         errorText = nil
         isBuffering = true
         let media = VLCMedia(url: url)
+        // VLC's own tap handling (for DVD menus) would take the taps meant for our controls.
+        media.addOption(":no-mouse-events")
         var options: [String: Any] = ["network-caching": 1500]
         if !user.isEmpty {
             options["smb-user"] = user

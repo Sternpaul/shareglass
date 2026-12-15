@@ -70,9 +70,6 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     private var needsFit = true
     private var lastBoundsSize: CGSize = .zero
     private var reportedZoomed = false
-    /// The gallery pager this view sits in; frozen while pinching so the page doesn't drift.
-    private weak var pager: UIScrollView?
-    private var observingPinch = false
 
     init(content: UIView) {
         self.content = content
@@ -113,33 +110,23 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         return self
     }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        var view = superview
-        pager = nil
-        while let current = view {
-            if let scrollView = current as? UIScrollView {
-                pager = scrollView
-                break
-            }
-            view = current.superview
-        }
-        if !observingPinch, let pinch = pinchGestureRecognizer {
-            pinch.addTarget(self, action: #selector(handlePinch(_:)))
-            observingPinch = true
-        }
-    }
-
     override func layoutSubviews() {
         super.layoutSubviews()
         if bounds.size != lastBoundsSize || needsFit {
-            lastBoundsSize = bounds.size
-            needsFit = false
-            if zoomScale != 1 { setZoomScale(1, animated: false) }
-            let size = fittedSize()
-            content.frame = CGRect(origin: .zero, size: size)
-            contentSize = size
-            reportZoomState()
+            // Refit only when it can't disturb a zoom: not zoomed, or a real size change
+            // like rotation. Small layout changes during a pinch must not reset it.
+            let bigChange = abs(bounds.width - lastBoundsSize.width) > 40
+                || abs(bounds.height - lastBoundsSize.height) > 40
+            let idle = !isZooming && !isZoomBouncing && zoomScale <= 1.001
+            if bounds.width > 0, bounds.height > 0, idle || bigChange {
+                lastBoundsSize = bounds.size
+                needsFit = false
+                if zoomScale != 1 { setZoomScale(1, animated: false) }
+                let size = fittedSize()
+                content.frame = CGRect(origin: .zero, size: size)
+                contentSize = size
+                reportZoomState()
+            }
         }
         centerContent()
     }
@@ -191,18 +178,6 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         if zoomed != reportedZoomed {
             reportedZoomed = zoomed
             onZoomChanged?(zoomed)
-        }
-    }
-
-    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-        switch recognizer.state {
-        case .began:
-            // Stop the pager from following the two fingers.
-            pager?.panGestureRecognizer.isEnabled = false
-        case .ended, .cancelled, .failed:
-            pager?.panGestureRecognizer.isEnabled = true
-        default:
-            break
         }
     }
 
