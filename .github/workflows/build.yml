@@ -1,0 +1,70 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Cache VLCKit
+        uses: actions/cache@v4
+        with:
+          path: Vendor
+          key: vlckit-${{ hashFiles('scripts/fetch-vlckit.sh') }}
+
+      - name: Fetch VLCKit
+        run: scripts/fetch-vlckit.sh
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: build/spm
+          key: spm-${{ hashFiles('project.yml') }}
+
+      - name: Unit tests (iOS Simulator)
+        run: |
+          set -o pipefail
+          SIM=$(scripts/pick-simulator.sh)
+          echo "Simulator: $SIM"
+          xcodebuild test \
+            -project Shareglass.xcodeproj \
+            -scheme Shareglass \
+            -destination "id=$SIM" \
+            -clonedSourcePackagesDirPath build/spm \
+            CODE_SIGNING_ALLOWED=NO \
+            | xcbeautify --renderer github-actions
+
+      - name: Build unsigned IPA
+        run: scripts/build-ipa.sh "0.0.${{ github.run_number }}" "${{ github.run_number }}"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shareglass-build-${{ github.run_number }}
+          path: build/Shareglass.ipa
+          retention-days: 14

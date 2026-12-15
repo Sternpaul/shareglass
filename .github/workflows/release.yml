@@ -1,0 +1,55 @@
+name: Release
+
+# Push a tag like v0.1.0 to publish a release that SideStore picks up.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Cache VLCKit
+        uses: actions/cache@v4
+        with:
+          path: Vendor
+          key: vlckit-${{ hashFiles('scripts/fetch-vlckit.sh') }}
+
+      - name: Fetch VLCKit
+        run: scripts/fetch-vlckit.sh
+
+      - name: Generate Xcode project
+        run: brew install xcodegen && xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: build/spm
+          key: spm-${{ hashFiles('project.yml') }}
+
+      - name: Build unsigned IPA
+        run: scripts/build-ipa.sh "${GITHUB_REF_NAME#v}" "${{ github.run_number }}"
+
+      - name: Write SideStore source
+        run: scripts/make-source.sh "${GITHUB_REF_NAME#v}" "${{ github.run_number }}" "$GITHUB_REPOSITORY"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            build/Shareglass.ipa \
+            build/sidestore-source.json \
+            --title "Shareglass ${GITHUB_REF_NAME#v}" \
+            --generate-notes

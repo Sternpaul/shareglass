@@ -1,0 +1,25 @@
+{
+  "name": "Shareglass",
+  "identifier": "app.shareglass.ios.source",
+  "subtitle": "SMB media browser",
+  "apps": [
+    {
+      "name": "Shareglass",
+      "bundleIdentifier": "app.shareglass.ios",
+      "developerName": "",
+      "subtitle": "Browse and play everything on your SMB server",
+      "localizedDescription": "Browse an SMB share and play videos and images of nearly any format, using VLC.",
+      "iconURL": "",
+      "tintColor": "3B6CF6",
+      "category": "entertainment",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Shareglass connects to SMB file servers on your network."
+        }
+      }
+    }
+  ],
+  "news": []
+}

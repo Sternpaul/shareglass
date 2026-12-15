@@ -1,0 +1,92 @@
+# XcodeGen spec. CI runs `xcodegen generate` to create Shareglass.xcodeproj.
+name: Shareglass
+
+options:
+  bundleIdPrefix: app.shareglass
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"        # CI overrides this from the git tag
+    CURRENT_PROJECT_VERSION: "1"      # CI overrides this with the run number
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: targeted
+    TARGETED_DEVICE_FAMILY: "1"       # iPhone only for now
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+
+packages:
+  AMSMB2:
+    url: https://github.com/amosavian/AMSMB2
+    exactVersion: 4.0.3
+
+targets:
+  Shareglass:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shareglass
+    dependencies:
+      - package: AMSMB2
+      # Downloaded by scripts/fetch-vlckit.sh (not committed, ~230 MB).
+      - framework: Vendor/MobileVLCKit.xcframework
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.shareglass.ios
+        PRODUCT_NAME: Shareglass
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Shareglass/Resources/Info.plist
+        # VLCKit ships armv7 slices and no bitcode; we only build arm64.
+        ARCHS: arm64
+        ENABLE_BITCODE: NO
+    info:
+      path: Shareglass/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Shareglass
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - audio
+        UIRequiresFullScreen: false
+        NSLocalNetworkUsageDescription: Shareglass connects to SMB file servers on your network.
+        NSBonjourServices:
+          - _smb._tcp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+
+  ShareglassTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ShareglassTests
+    dependencies:
+      - target: Shareglass
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.shareglass.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Shareglass.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Shareglass
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  Shareglass:
+    build:
+      targets:
+        Shareglass: all
+        ShareglassTests: [test]
+    test:
+      targets:
+        - ShareglassTests
