@@ -6,25 +6,27 @@ An iOS app for browsing SMB shares and playing videos and images of nearly any f
 ## How it is built
 
 GitHub Actions builds an **unsigned IPA**, and SideStore signs it on the phone.
+Each run builds the IPA once:
 
-- **Every push to `main`:** generates the Xcode project, runs the unit tests in the iOS
-  Simulator and builds an IPA. Download it from the run's **Artifacts** section.
-- **Tag `vX.Y.Z`:** publishes a GitHub Release with `Shareglass.ipa` and a SideStore source file.
+- **Push to `main`:** runs the unit tests, builds the IPA and publishes it as a GitHub
+  Release (`v0.1.<run number>`), so SideStore offers it as an update. The 5 newest
+  releases are kept.
+- **`[skip release]` in the commit message:** builds and tests without publishing; the IPA is
+  attached to the run as an artifact.
+- **Pull requests:** build and test only (IPA as an artifact).
+- **Changes to Markdown files only:** no build.
 
-```bash
-git tag v0.1.0 && git push origin v0.1.0
+To start a new minor version, change `MARKETING_VERSION` in `project.yml` (e.g. `0.2.0`).
+
+### SideStore source
+
+In SideStore, go to *Sources → +* and add:
+
+```
+https://github.com/Sternpaul/shareglass/releases/latest/download/sidestore-source.json
 ```
 
-### SideStore source (automatic updates)
-
-Add this source once in SideStore (*Sources → +*):
-
-```
-https://github.com/<owner>/<repo>/releases/latest/download/sidestore-source.json
-```
-
-New releases then appear as updates in SideStore. This only works with a **public** repo,
-because SideStore can't download release files from a private one.
+Install Shareglass from that source. New releases then show up as updates.
 
 ## Repo layout
 
@@ -36,6 +38,7 @@ because SideStore can't download release files from a private one.
 | `scripts/fetch-vlckit.sh` | Downloads MobileVLCKit 3.7.5 into `Vendor/` (checksum-verified) |
 | `scripts/build-ipa.sh` | Builds the unsigned IPA |
 | `scripts/make-source.sh` | Writes the SideStore source JSON for a release |
+| `.github/workflows/build.yml` | The only workflow: test, build, release |
 | `sidestore/` | Source template and icon |
 
 ## Building on a Mac (optional)

@@ -1,14 +1,21 @@
 name: Build
 
+# One run = one IPA build. A push to main also publishes it as a release, so SideStore
+# picks it up. Pull requests only build and test.
+# Add "[skip release]" to a commit message to build without publishing.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md']
   pull_request:
   workflow_dispatch:
 
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -23,7 +30,16 @@ jobs:
           xcode-version: latest-stable
 
       - name: Show toolchain
-        run: xcodebuild -version && swift --version
+        run: xcodebuild -version
+
+      - name: Version
+        id: version
+        run: |
+          # MAJOR.MINOR from project.yml, patch = run number: 0.1.0 -> 0.1.<run>
+          BASE=$(sed -nE 's/^ *MARKETING_VERSION: *"?([0-9]+\.[0-9]+).*/\1/p' project.yml)
+          VERSION="$BASE.${{ github.run_number }}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION"
 
       - name: Cache VLCKit
         uses: actions/cache@v6
@@ -34,11 +50,8 @@ jobs:
       - name: Fetch VLCKit
         run: scripts/fetch-vlckit.sh
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: brew install xcodegen && xcodegen generate
 
       - name: Cache Swift packages
         uses: actions/cache@v6
@@ -60,11 +73,38 @@ jobs:
             | xcbeautify --renderer github-actions
 
       - name: Build unsigned IPA
-        run: scripts/build-ipa.sh "0.0.${{ github.run_number }}" "${{ github.run_number }}"
+        run: scripts/build-ipa.sh "${{ steps.version.outputs.version }}" "${{ github.run_number }}"
 
-      - name: Upload IPA
+      - name: Upload IPA (pull requests and skipped releases)
+        if: github.event_name != 'push' || contains(github.event.head_commit.message, '[skip release]')
         uses: actions/upload-artifact@v7
         with:
-          name: Shareglass-build-${{ github.run_number }}
+          name: Shareglass-${{ steps.version.outputs.version }}
           path: build/Shareglass.ipa
-          retention-days: 14
+          retention-days: 7
+
+      - name: Publish release
+        if: github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip release]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          scripts/make-source.sh "$VERSION" "${{ github.run_number }}" "$GITHUB_REPOSITORY"
+          gh release create "v$VERSION" \
+            build/Shareglass.ipa \
+            build/sidestore-source.json \
+            --target "$GITHUB_SHA" \
+            --title "Shareglass $VERSION" \
+            --generate-notes
+
+      - name: Keep only the 5 newest releases
+        if: github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip release]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
+          | while read -r tag; do
+              echo "Deleting old release $tag"
+              gh release delete "$tag" --yes --cleanup-tag
+            done

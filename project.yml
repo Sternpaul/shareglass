@@ -10,7 +10,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.1.0"        # CI overrides this from the git tag
+    MARKETING_VERSION: "0.1.0"        # CI uses MAJOR.MINOR and sets the patch to the run number
     CURRENT_PROJECT_VERSION: "1"      # CI overrides this with the run number
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: targeted
