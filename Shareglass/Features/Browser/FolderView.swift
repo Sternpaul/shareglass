@@ -49,12 +49,7 @@ struct FolderView: View {
         .refreshable { await load() }
         .task { if items.isEmpty { await load() } }
         .fullScreenCover(item: $openedItem) { opened in
-            switch opened.mode {
-            case .player:
-                PlayerView(item: opened.item, location: location)
-            case .image:
-                ImagePreviewView(item: opened.item, location: location)
-            }
+            GalleryView(items: opened.items, startAt: opened.item, location: location)
         }
         .sheet(item: $infoItem) { item in
             FileInfoView(item: item, location: location)
@@ -93,10 +88,12 @@ struct FolderView: View {
 
     private func open(_ item: FileItem) {
         switch item.kind {
-        case .nativeVideo, .video, .audio:
-            openedItem = OpenedItem(item: item, mode: .player)
-        case .image, .rawImage:
-            openedItem = OpenedItem(item: item, mode: .image)
+        case .nativeVideo, .video, .image, .rawImage:
+            // Swipe through all photos and videos of this folder, in the order shown.
+            let media = visibleItems.filter { $0.kind.isVideo || $0.kind == .image || $0.kind == .rawImage }
+            openedItem = OpenedItem(item: item, items: media)
+        case .audio:
+            openedItem = OpenedItem(item: item, items: [item])
         default:
             infoItem = item
         }
@@ -117,9 +114,10 @@ struct FolderView: View {
 }
 
 struct OpenedItem: Identifiable {
-    enum Mode { case player, image }
+    /// The file that was tapped.
     let item: FileItem
-    let mode: Mode
+    /// Everything the gallery can swipe through.
+    let items: [FileItem]
     var id: String { item.id }
 }
 
