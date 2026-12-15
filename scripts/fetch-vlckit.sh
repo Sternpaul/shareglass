@@ -36,8 +36,6 @@ fi
 tar -xJf "$TMP/vlckit.tar.xz" -C "$TMP" "MobileVLCKit-binary/MobileVLCKit.xcframework"
 rm -rf "$DEST"
 mv "$TMP/MobileVLCKit-binary/MobileVLCKit.xcframework" "$DEST"
-# Debug symbols are not needed in the app and add ~100 MB to the CI cache.
-find "$DEST" -name dSYMs -type d -prune -exec rm -rf {} +
 echo "$VERSION" > "$STAMP"
 test -f "$DEST/Info.plist" || { echo "VLCKit extraction failed" >&2; exit 1; }
 echo "MobileVLCKit ${VERSION} ready in ${DEST}"
