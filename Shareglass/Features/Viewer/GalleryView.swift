@@ -48,7 +48,7 @@ final class GalleryState {
 }
 
 /// Full-screen pager over the photos and videos of a folder. Swipe left/right to move.
-/// The pager is UIKit (paging collection view with a zoom scroll view per page), the
+/// The pager is UIKit (page view controller with a zoom scroll view per page), the
 /// standard setup for photo viewers; SwiftUI's ScrollView fought the zoom gestures.
 struct GalleryView: View {
     @Environment(AppModel.self) private var model
@@ -152,7 +152,9 @@ private struct GalleryPage: View {
 
 // MARK: - UIKit pager
 
-private struct GalleryPager: UIViewRepresentable {
+/// UIPageViewController with one SwiftUI hosting controller per page. (SwiftUI pages inside
+/// collection view cells stopped redrawing their controls, so pages are real view controllers.)
+private struct GalleryPager: UIViewControllerRepresentable {
     let state: GalleryState
     let location: Location
     let model: AppModel
@@ -161,38 +163,30 @@ private struct GalleryPager: UIViewRepresentable {
         Coordinator(state: state, location: location, model: model)
     }
 
-    func makeUIView(context: Context) -> PagerCollectionView {
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .horizontal
-        layout.minimumLineSpacing = 0
-        layout.minimumInteritemSpacing = 0
-        layout.sectionInset = .zero
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let pager = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal,
+                                         options: [.interPageSpacing: 16])
+        pager.view.backgroundColor = .black
+        pager.dataSource = context.coordinator
+        pager.delegate = context.coordinator
+        pager.setViewControllers([context.coordinator.page(at: state.currentIndex)],
+                                 direction: .forward, animated: false)
 
-        let view = PagerCollectionView(frame: .zero, collectionViewLayout: layout)
-        view.pageIndex = state.currentIndex
-        view.isPagingEnabled = true
-        view.backgroundColor = .black
-        view.showsHorizontalScrollIndicator = false
-        view.showsVerticalScrollIndicator = false
-        view.contentInsetAdjustmentBehavior = .never
-        view.alwaysBounceVertical = false
-        // Paging only with one finger, so a pinch never moves the page.
-        view.panGestureRecognizer.maximumNumberOfTouches = 1
-        view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: Coordinator.cellID)
-        view.dataSource = context.coordinator
-        view.delegate = context.coordinator
-
-        state.onPagingLockChanged = { [weak view] locked in
-            view?.isScrollEnabled = !locked
+        if let scrollView = pager.view.subviews.compactMap({ $0 as? UIScrollView }).first {
+            // Paging only with one finger, so a pinch never moves the page.
+            scrollView.panGestureRecognizer.maximumNumberOfTouches = 1
+            scrollView.delaysContentTouches = false
+            state.onPagingLockChanged = { [weak scrollView] locked in
+                scrollView?.isScrollEnabled = !locked
+            }
         }
-        return view
+        return pager
     }
 
-    func updateUIView(_ view: PagerCollectionView, context: Context) {}
+    func updateUIViewController(_ pager: UIPageViewController, context: Context) {}
 
     @MainActor
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
-        static let cellID = "page"
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         let state: GalleryState
         let location: Location
         let model: AppModel
@@ -203,61 +197,46 @@ private struct GalleryPager: UIViewRepresentable {
             self.model = model
         }
 
-        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-            state.items.count
+        func page(at index: Int) -> PageController {
+            let item = state.items[index]
+            let root = GalleryPage(item: item, location: location, state: state)
+                .environment(model)
+                .ignoresSafeArea()
+            return PageController(index: index, rootView: AnyView(root))
         }
 
-        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: Self.cellID, for: indexPath)
-            let item = state.items[indexPath.item]
-            cell.contentConfiguration = UIHostingConfiguration {
-                GalleryPage(item: item, location: location, state: state)
-                    .environment(model)
-                    // Fresh view state per file when a cell is reused.
-                    .id(item.id)
-            }
-            .margins(.all, 0)
-            cell.backgroundColor = .black
-            return cell
+        func pageViewController(_ pageViewController: UIPageViewController,
+                                viewControllerBefore viewController: UIViewController) -> UIViewController? {
+            guard let page = viewController as? PageController, page.index > 0 else { return nil }
+            return self.page(at: page.index - 1)
         }
 
-        func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
-                            sizeForItemAt indexPath: IndexPath) -> CGSize {
-            collectionView.bounds.size
+        func pageViewController(_ pageViewController: UIPageViewController,
+                                viewControllerAfter viewController: UIViewController) -> UIViewController? {
+            guard let page = viewController as? PageController, page.index + 1 < state.items.count else { return nil }
+            return self.page(at: page.index + 1)
         }
 
-        func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard let pager = scrollView as? PagerCollectionView, scrollView.bounds.width > 0,
-                  !pager.isAdjustingLayout
-            else { return }
-            let index = Int((scrollView.contentOffset.x / scrollView.bounds.width).rounded())
-            let clamped = min(max(index, 0), state.items.count - 1)
-            if clamped != state.currentIndex {
-                state.currentIndex = clamped
-                pager.pageIndex = clamped
-            }
+        func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
+                                previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+            guard let current = pageViewController.viewControllers?.first as? PageController else { return }
+            if current.index != state.currentIndex { state.currentIndex = current.index }
         }
     }
 }
 
-/// Keeps the current page when its size changes (first layout, rotation).
-private final class PagerCollectionView: UICollectionView {
-    var pageIndex = 0
-    private(set) var isAdjustingLayout = false
-    private var lastSize: CGSize = .zero
+private final class PageController: UIHostingController<AnyView> {
+    let index: Int
 
-    override func layoutSubviews() {
-        if bounds.size != lastSize, bounds.width > 0 {
-            lastSize = bounds.size
-            isAdjustingLayout = true
-            collectionViewLayout.invalidateLayout()
-            super.layoutSubviews()
-            contentOffset = CGPoint(x: CGFloat(pageIndex) * bounds.width, y: 0)
-            isAdjustingLayout = false
-        } else {
-            super.layoutSubviews()
-        }
+    init(index: Int, rootView: AnyView) {
+        self.index = index
+        super.init(rootView: rootView)
+        view.backgroundColor = .black
+        safeAreaRegions = []
     }
+
+    @available(*, unavailable)
+    @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
 }
 
 // MARK: - Photo page
