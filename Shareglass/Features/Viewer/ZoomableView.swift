@@ -8,8 +8,8 @@ final class ZoomController {
 
     var isZoomed: Bool { (view?.zoomScale ?? 1) > 1.01 }
 
-    func reset(animated: Bool = false) {
-        view?.setZoomScale(1, animated: animated)
+    func reset() {
+        view?.resetZoom()
     }
 
     /// Zooms so the content covers the whole screen, or back to fit.
@@ -19,7 +19,8 @@ final class ZoomController {
 }
 
 /// Native iOS zooming: pinch at the fingers, pan while zoomed, bounce at the limits.
-/// Also owns the taps, because UIKit content (like VLC's video view) swallows SwiftUI taps.
+/// Also owns all taps: no touch reaches the content, because UIKit content
+/// (VLC's video view has its own tap recognizer) would swallow them.
 struct ZoomableView: UIViewRepresentable {
     /// The view to zoom. Must stay the same instance for the page's lifetime.
     let content: UIView
@@ -29,6 +30,9 @@ struct ZoomableView: UIViewRepresentable {
     var onSingleTap: () -> Void = {}
     /// Return true to handle the double tap yourself (point and width are in screen space).
     var onDoubleTap: ((CGPoint, CGFloat) -> Bool)?
+    /// A pinch started (e.g. hide the controls to use the whole screen).
+    var onZoomBegan: () -> Void = {}
+    /// Zoomed in or back to fit; reported when a zoom gesture or animation has finished.
     var onZoomChanged: (Bool) -> Void = { _ in }
 
     func makeUIView(context: Context) -> ZoomScrollView {
@@ -41,6 +45,7 @@ struct ZoomableView: UIViewRepresentable {
         controller?.view = view
         view.onSingleTap = onSingleTap
         view.onDoubleTap = onDoubleTap
+        view.onZoomBegan = onZoomBegan
         view.onZoomChanged = onZoomChanged
         view.aspect = aspect
     }
@@ -50,6 +55,7 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     let content: UIView
     var onSingleTap: (() -> Void)?
     var onDoubleTap: ((CGPoint, CGFloat) -> Bool)?
+    var onZoomBegan: (() -> Void)?
     var onZoomChanged: ((Bool) -> Void)?
 
     var aspect: CGSize? {
@@ -64,6 +70,9 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     private var needsFit = true
     private var lastBoundsSize: CGSize = .zero
     private var reportedZoomed = false
+    /// The gallery pager this view sits in; frozen while pinching so the page doesn't drift.
+    private weak var pager: UIScrollView?
+    private var observingPinch = false
 
     init(content: UIView) {
         self.content = content
@@ -79,10 +88,12 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         contentInsetAdjustmentBehavior = .never
         decelerationRate = .fast
         backgroundColor = .clear
+        delaysContentTouches = false
         // Not zoomed: let the gallery pager handle horizontal swipes.
         panGestureRecognizer.isEnabled = false
 
         content.removeFromSuperview()
+        content.isUserInteractionEnabled = false
         addSubview(content)
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
@@ -96,6 +107,29 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// Every touch inside belongs to this view, never to the content's subviews.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, self.point(inside: point, with: event) else { return nil }
+        return self
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        var view = superview
+        pager = nil
+        while let current = view {
+            if let scrollView = current as? UIScrollView {
+                pager = scrollView
+                break
+            }
+            view = current.superview
+        }
+        if !observingPinch, let pinch = pinchGestureRecognizer {
+            pinch.addTarget(self, action: #selector(handlePinch(_:)))
+            observingPinch = true
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         if bounds.size != lastBoundsSize || needsFit {
@@ -105,8 +139,15 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
             let size = fittedSize()
             content.frame = CGRect(origin: .zero, size: size)
             contentSize = size
+            reportZoomState()
         }
         centerContent()
+    }
+
+    func resetZoom() {
+        guard zoomScale != 1 else { return }
+        setZoomScale(1, animated: false)
+        reportZoomState()
     }
 
     func toggleFill() {
@@ -128,8 +169,23 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
 
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        onZoomBegan?()
+    }
+
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerContent()
+        panGestureRecognizer.isEnabled = zoomScale > 1.01
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        reportZoomState()
+    }
+
+    // MARK: Private
+
+    /// Only tell SwiftUI after a gesture or animation, so its updates don't disturb the pinch.
+    private func reportZoomState() {
         let zoomed = zoomScale > 1.01
         panGestureRecognizer.isEnabled = zoomed
         if zoomed != reportedZoomed {
@@ -138,7 +194,17 @@ final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         }
     }
 
-    // MARK: Private
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            // Stop the pager from following the two fingers.
+            pager?.panGestureRecognizer.isEnabled = false
+        case .ended, .cancelled, .failed:
+            pager?.panGestureRecognizer.isEnabled = true
+        default:
+            break
+        }
+    }
 
     private func fittedSize() -> CGSize {
         guard let aspect, aspect.width > 0, aspect.height > 0, bounds.width > 0, bounds.height > 0 else {

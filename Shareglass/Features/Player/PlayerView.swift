@@ -30,6 +30,7 @@ struct VideoPage: View {
                     skip(point.x < width / 2 ? -10 : 10)
                     return true
                 },
+                onZoomBegan: hideChromeForZoom,
                 onZoomChanged: zoomChanged
             )
 
@@ -200,11 +201,14 @@ struct VideoPage: View {
         isZoomed = zoomed
         if zoomed {
             zoomedID = item.id
-            // Zooming uses the whole screen.
-            withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
         } else if zoomedID == item.id {
             zoomedID = nil
         }
+    }
+
+    /// Zooming uses the whole screen.
+    private func hideChromeForZoom() {
+        withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
     }
 
     private func toggleChrome() {

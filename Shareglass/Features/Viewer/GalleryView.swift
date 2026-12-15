@@ -156,6 +156,7 @@ struct ImagePage: View {
                 aspect: image?.size,
                 controller: zoom,
                 onSingleTap: { withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() } },
+                onZoomBegan: hideChromeForZoom,
                 onZoomChanged: zoomChanged
             )
             if image == nil {
@@ -184,11 +185,14 @@ struct ImagePage: View {
     private func zoomChanged(_ zoomed: Bool) {
         if zoomed {
             zoomedID = item.id
-            // Zooming uses the whole screen.
-            withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
         } else if zoomedID == item.id {
             zoomedID = nil
         }
+    }
+
+    /// Zooming uses the whole screen.
+    private func hideChromeForZoom() {
+        withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
     }
 
     private func setImage(_ newImage: UIImage?) {
