@@ -7,14 +7,18 @@ import UIKit
 @MainActor
 @Observable
 final class GalleryState {
-    let items: [FileItem]
-    var currentIndex: Int
+    private(set) var items: [FileItem]
+    private(set) var currentIndex: Int
     var chromeVisible = true
+    /// Set in shuffle mode: how many files the shuffle draws from (grows while scanning).
+    var shuffleCount: Int?
     private(set) var isZoomed = false
     @ObservationIgnored private var isScrubbing = false
 
     /// Set by the pager: swiping is off while a page is zoomed or the seek bar is dragged.
     @ObservationIgnored var onPagingLockChanged: ((Bool) -> Void)?
+    /// Called after the user moved to another page (shuffle mode adds more files ahead).
+    @ObservationIgnored var onIndexChanged: ((Int) -> Void)?
 
     init(items: [FileItem], currentIndex: Int) {
         self.items = items
@@ -23,7 +27,18 @@ final class GalleryState {
 
     var currentItem: FileItem? { items.indices.contains(currentIndex) ? items[currentIndex] : nil }
 
-    func isCurrent(_ item: FileItem) -> Bool { currentItem?.id == item.id }
+    /// Pages compare by position, because a shuffle can show the same file more than once.
+    func isCurrent(_ index: Int) -> Bool { currentIndex == index }
+
+    func select(_ index: Int) {
+        guard index != currentIndex, items.indices.contains(index) else { return }
+        currentIndex = index
+        onIndexChanged?(index)
+    }
+
+    func append(_ newItems: [FileItem]) {
+        items.append(contentsOf: newItems)
+    }
 
     func setZoomed(_ zoomed: Bool) {
         guard zoomed != isZoomed else { return }
@@ -63,6 +78,11 @@ struct GalleryView: View {
         _state = State(initialValue: GalleryState(items: items, currentIndex: index))
     }
 
+    init(state: GalleryState, location: Location) {
+        self.location = location
+        _state = State(initialValue: state)
+    }
+
     var body: some View {
         GalleryPager(state: state, location: location, model: model)
             .ignoresSafeArea()
@@ -94,7 +114,11 @@ struct GalleryView: View {
                 Text(state.currentItem?.name ?? "")
                     .font(.headline)
                     .lineLimit(1)
-                if state.items.count > 1 {
+                if let shuffleCount = state.shuffleCount {
+                    Label("Shuffle · \(shuffleCount) files", systemImage: "shuffle")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
+                } else if state.items.count > 1 {
                     Text("\(state.currentIndex + 1) of \(state.items.count)")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
@@ -138,14 +162,15 @@ struct GalleryView: View {
 /// One page: a photo or a video/audio file.
 private struct GalleryPage: View {
     let item: FileItem
+    let index: Int
     let location: Location
     let state: GalleryState
 
     var body: some View {
         if item.kind.isVideo || item.kind == .audio {
-            VideoPage(item: item, location: location, state: state)
+            VideoPage(item: item, index: index, location: location, state: state)
         } else {
-            ImagePage(item: item, location: location, state: state)
+            ImagePage(item: item, index: index, location: location, state: state)
         }
     }
 }
@@ -199,7 +224,7 @@ private struct GalleryPager: UIViewControllerRepresentable {
 
         func page(at index: Int) -> PageController {
             let item = state.items[index]
-            let root = GalleryPage(item: item, location: location, state: state)
+            let root = GalleryPage(item: item, index: index, location: location, state: state)
                 .environment(model)
                 .ignoresSafeArea()
             return PageController(index: index, rootView: AnyView(root))
@@ -220,7 +245,7 @@ private struct GalleryPager: UIViewControllerRepresentable {
         func pageViewController(_ pageViewController: UIPageViewController, didFinishAnimating finished: Bool,
                                 previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
             guard let current = pageViewController.viewControllers?.first as? PageController else { return }
-            if current.index != state.currentIndex { state.currentIndex = current.index }
+            state.select(current.index)
         }
     }
 }
@@ -245,6 +270,7 @@ private final class PageController: UIHostingController<AnyView> {
 struct ImagePage: View {
     @Environment(AppModel.self) private var model
     let item: FileItem
+    let index: Int
     let location: Location
     let state: GalleryState
 
@@ -257,7 +283,7 @@ struct ImagePage: View {
     }()
     @State private var zoom = ZoomController()
 
-    private var isCurrent: Bool { state.isCurrent(item) }
+    private var isCurrent: Bool { state.isCurrent(index) }
 
     var body: some View {
         ZStack {

@@ -5,6 +5,7 @@ import SwiftUI
 struct VideoPage: View {
     @Environment(AppModel.self) private var model
     let item: FileItem
+    let index: Int
     let location: Location
     let state: GalleryState
 
@@ -14,7 +15,7 @@ struct VideoPage: View {
     @State private var zoom = ZoomController()
     @State private var isZoomed = false
 
-    private var isCurrent: Bool { state.isCurrent(item) }
+    private var isCurrent: Bool { state.isCurrent(index) }
     private var chromeVisible: Bool { state.chromeVisible }
 
     var body: some View {

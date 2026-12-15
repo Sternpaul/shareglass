@@ -10,6 +10,7 @@ struct FolderView: View {
     @State private var search = ""
     @State private var openedItem: OpenedItem?
     @State private var infoItem: FileItem?
+    @State private var randomFilter: RandomFilter?
 
     @AppStorage("browser.sortField") private var sortField: SortField = .name
     @AppStorage("browser.sortAscending") private var sortAscending = true
@@ -22,6 +23,12 @@ struct FolderView: View {
 
     var body: some View {
         content
+        // Separate view from the gallery cover below: two covers on one view can clash.
+        .background {
+            Color.clear.fullScreenCover(item: $randomFilter) { filter in
+                RandomGalleryView(location: location, filter: filter)
+            }
+        }
         .overlay {
             LoadStateOverlay(
                 isLoading: isLoading && items.isEmpty,
@@ -111,6 +118,18 @@ struct FolderView: View {
 
     private var optionsMenu: some View {
         Menu {
+            Menu {
+                ForEach(RandomFilter.allCases) { filter in
+                    Button {
+                        randomFilter = filter
+                    } label: {
+                        Label(filter.label, systemImage: filter.symbol)
+                    }
+                }
+            } label: {
+                Label("Play Random Here", systemImage: "shuffle")
+            }
+            Divider()
             Picker("View", selection: $viewMode) {
                 ForEach(ViewMode.allCases) { mode in
                     Label(mode.label, systemImage: mode.symbol).tag(mode)
