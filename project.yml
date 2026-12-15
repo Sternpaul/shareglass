@@ -31,6 +31,7 @@ targets:
       - path: Shareglass
     dependencies:
       - package: AMSMB2
+        embed: true        # dynamic library product; must be copied into the app
       # Downloaded by scripts/fetch-vlckit.sh (not committed, ~230 MB).
       - framework: Vendor/MobileVLCKit.xcframework
         embed: true
@@ -56,6 +57,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:

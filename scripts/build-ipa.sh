@@ -27,10 +27,22 @@ xcodebuild archive \
 APP="build/Shareglass.xcarchive/Products/Applications/Shareglass.app"
 test -d "$APP" || { echo "Archive has no app at $APP" >&2; exit 1; }
 
+# Every @rpath framework the app links must be inside the app, or it crashes at launch.
+# (Simulator tests can't catch this: Xcode finds frameworks in DerivedData there.)
+MISSING=0
+for lib in $(otool -L "$APP/Shareglass" | awk '/@rpath\/.*\.framework/ {print $1}'); do
+  NAME=$(echo "$lib" | sed -E 's|@rpath/([^/]+\.framework)/.*|\1|')
+  if [[ -d "$APP/Frameworks/$NAME" ]]; then
+    echo "embedded: $NAME"
+  else
+    echo "MISSING from app: $NAME (linked as $lib)" >&2
+    MISSING=1
+  fi
+done
+[[ $MISSING == 0 ]] || exit 1
+
 mkdir -p build/ipa/Payload
 cp -R "$APP" build/ipa/Payload/
 (cd build/ipa && zip -qry ../Shareglass.ipa Payload)
 
-echo "Frameworks in the app:"
-ls "$APP/Frameworks"
 ls -lh build/Shareglass.ipa
