@@ -68,7 +68,8 @@ struct GalleryView: View {
     private func page(for item: FileItem) -> some View {
         let isCurrent = item.id == currentID
         if item.kind.isVideo || item.kind == .audio {
-            VideoPage(item: item, location: location, isCurrent: isCurrent, chromeVisible: $chromeVisible)
+            VideoPage(item: item, location: location, isCurrent: isCurrent,
+                      chromeVisible: $chromeVisible, zoomedID: $zoomedID)
         } else {
             ImagePage(item: item, location: location, isCurrent: isCurrent,
                       chromeVisible: $chromeVisible, zoomedID: $zoomedID)
@@ -130,7 +131,7 @@ struct GalleryView: View {
     }
 }
 
-/// One photo: loads at screen size, pinch or double-tap to zoom, drag to pan while zoomed.
+/// One photo: loads at screen size; pinch or double-tap to zoom, pan while zoomed.
 struct ImagePage: View {
     @Environment(AppModel.self) private var model
     let item: FileItem
@@ -141,92 +142,68 @@ struct ImagePage: View {
 
     @State private var image: UIImage?
     @State private var errorText: String?
-    @State private var scale: CGFloat = 1
-    @State private var committedScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var committedOffset: CGSize = .zero
+    @State private var imageView: UIImageView = {
+        let view = UIImageView()
+        view.contentMode = .scaleAspectFit
+        return view
+    }()
+    @State private var zoom = ZoomController()
 
     var body: some View {
         ZStack {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .scaleEffect(scale)
-                    .offset(offset)
-            } else if let errorText {
-                VStack(spacing: 12) {
-                    Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
-                    Text(errorText).multilineTextAlignment(.center)
+            ZoomableView(
+                content: imageView,
+                aspect: image?.size,
+                controller: zoom,
+                onSingleTap: { withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() } },
+                onZoomChanged: zoomChanged
+            )
+            if image == nil {
+                if let errorText {
+                    VStack(spacing: 12) {
+                        Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
+                        Text(errorText).multilineTextAlignment(.center)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(32)
+                    .allowsHitTesting(false)
+                } else {
+                    ProgressView().tint(.white)
                 }
-                .foregroundStyle(.white)
-                .padding(32)
-            } else {
-                ProgressView().tint(.white)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) { toggleZoom() }
-        .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() } }
-        .simultaneousGesture(zoomGesture)
-        // Panning only while zoomed, so the pager can swipe otherwise.
-        .gesture(panGesture, including: scale > 1 ? .all : .subviews)
         .task(id: item.id) { await load() }
         .onDisappear {
             // Memory: the cache keeps recent images; the page doesn't need to.
-            image = nil
-            resetZoom()
+            setImage(nil)
+            zoom.reset()
         }
-        .onChange(of: isCurrent) { if !isCurrent { resetZoom() } }
+        .onChange(of: isCurrent) { if !isCurrent { zoom.reset() } }
     }
 
-    private var zoomGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { scale = min(8, max(1, committedScale * $0.magnification)) }
-            .onEnded { _ in
-                committedScale = scale
-                if scale <= 1.01 { resetZoom() } else { zoomedID = item.id }
-            }
-    }
-
-    private var panGesture: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                offset = CGSize(width: committedOffset.width + value.translation.width,
-                                height: committedOffset.height + value.translation.height)
-            }
-            .onEnded { _ in committedOffset = offset }
-    }
-
-    private func toggleZoom() {
-        withAnimation(.spring(duration: 0.3)) {
-            if scale > 1 {
-                resetZoom()
-            } else {
-                scale = 2.5
-                committedScale = 2.5
-                zoomedID = item.id
-            }
+    private func zoomChanged(_ zoomed: Bool) {
+        if zoomed {
+            zoomedID = item.id
+            // Zooming uses the whole screen.
+            withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
+        } else if zoomedID == item.id {
+            zoomedID = nil
         }
     }
 
-    private func resetZoom() {
-        scale = 1
-        committedScale = 1
-        offset = .zero
-        committedOffset = .zero
-        if zoomedID == item.id { zoomedID = nil }
+    private func setImage(_ newImage: UIImage?) {
+        image = newImage
+        imageView.image = newImage
     }
 
     private func load() async {
         if let cached = ImageLoader.shared.cachedImage(for: item, in: location) {
-            image = cached
+            setImage(cached)
             return
         }
         guard let session = model.session else { return }
         do {
-            image = try await ImageLoader.shared.image(for: item, in: location, session: session)
+            setImage(try await ImageLoader.shared.image(for: item, in: location, session: session))
             errorText = nil
         } catch is CancellationError {
             // Page scrolled away.

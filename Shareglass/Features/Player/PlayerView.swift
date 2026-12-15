@@ -8,17 +8,32 @@ struct VideoPage: View {
     let location: Location
     let isCurrent: Bool
     @Binding var chromeVisible: Bool
+    @Binding var zoomedID: String?
 
     @StateObject private var player = PlayerModel()
     @State private var hideTask: Task<Void, Never>?
     @State private var skipHint: String?
+    @State private var zoom = ZoomController()
+    @State private var isZoomed = false
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                Color.black
-                VLCSurface(player: player.player)
+        ZStack {
+            Color.black
+            // Taps, double taps and pinch are handled by the zoom view (UIKit), because
+            // VLC's video view would swallow SwiftUI taps.
+            ZoomableView(
+                content: player.surface,
+                aspect: player.videoSize == .zero ? nil : player.videoSize,
+                controller: zoom,
+                onSingleTap: toggleChrome,
+                onDoubleTap: { point, width in
+                    skip(point.x < width / 2 ? -10 : 10)
+                    return true
+                },
+                onZoomChanged: zoomChanged
+            )
 
+            Group {
                 if item.kind == .audio {
                     Image(systemName: "music.note")
                         .font(.system(size: 96))
@@ -38,23 +53,21 @@ struct VideoPage: View {
                         .background(.ultraThinMaterial, in: Capsule())
                         .transition(.opacity)
                 }
-                if chromeVisible && isCurrent {
-                    controls.transition(.opacity)
-                }
             }
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2, coordinateSpace: .local) { point in
-                skip(point.x < geometry.size.width / 2 ? -10 : 10)
+            .allowsHitTesting(false)
+
+            // Only the buttons and the scrub bar take touches; a tap anywhere else
+            // falls through to the zoom view and hides the controls.
+            if chromeVisible && isCurrent {
+                controls.transition(.opacity)
             }
-            .onTapGesture { toggleChrome() }
-            .onAppear { player.updateViewSize(geometry.size) }
-            .onChange(of: geometry.size) { player.updateViewSize(geometry.size) }
         }
         .onAppear { if isCurrent { Task { await start() } } }
         .onChange(of: isCurrent) {
             if isCurrent {
                 Task { await start() }
             } else {
+                zoom.reset()
                 player.stop()
             }
         }
@@ -91,14 +104,14 @@ struct VideoPage: View {
                 speedMenu
                 if item.kind.isVideo {
                     Button {
-                        player.setFilled(!player.isFilled)
+                        zoom.toggleFill()
                         scheduleHide()
                     } label: {
-                        Image(systemName: player.isFilled
+                        Image(systemName: isZoomed
                             ? "arrow.down.right.and.arrow.up.left"
                             : "arrow.up.left.and.arrow.down.right")
                     }
-                    .accessibilityLabel(player.isFilled ? "Fit to screen" : "Fill screen")
+                    .accessibilityLabel(isZoomed ? "Fit to screen" : "Fill screen")
                 }
             }
             .font(.title3)
@@ -183,6 +196,17 @@ struct VideoPage: View {
         scheduleHide()
     }
 
+    private func zoomChanged(_ zoomed: Bool) {
+        isZoomed = zoomed
+        if zoomed {
+            zoomedID = item.id
+            // Zooming uses the whole screen.
+            withAnimation(.easeInOut(duration: 0.2)) { chromeVisible = false }
+        } else if zoomedID == item.id {
+            zoomedID = nil
+        }
+    }
+
     private func toggleChrome() {
         withAnimation(.easeInOut(duration: 0.2)) { chromeVisible.toggle() }
         if chromeVisible { scheduleHide() }
@@ -257,6 +281,12 @@ final class PlayerModel: ObservableObject {
     }
 
     let player = VLCMediaPlayer()
+    /// The view VLC draws into.
+    let surface: UIView = {
+        let view = UIView()
+        view.backgroundColor = .black
+        return view
+    }()
 
     var hasStarted = false
     @Published var isPlaying = false
@@ -270,11 +300,14 @@ final class PlayerModel: ObservableObject {
     @Published var currentAudio: Int32 = -1
     @Published var currentSubtitle: Int32 = -1
     @Published var rate: Float = 1
-    @Published var isFilled = false
+    @Published var videoSize: CGSize = .zero
 
     private var timer: Timer?
     private var fileName = ""
-    private var viewSize: CGSize = .zero
+
+    init() {
+        player.drawable = surface
+    }
 
     func start(url: URL, user: String, password: String, domain: String) {
         fileName = url.lastPathComponent
@@ -339,31 +372,13 @@ final class PlayerModel: ObservableObject {
         player.rate = newRate
     }
 
-    func setFilled(_ filled: Bool) {
-        isFilled = filled
-        applyFill()
-    }
-
-    func updateViewSize(_ size: CGSize) {
-        viewSize = size
-        if isFilled { applyFill() }
-    }
-
-    /// Fill = crop the video to the screen's aspect ratio.
-    private func applyFill() {
-        if isFilled, viewSize.width > 0, viewSize.height > 0 {
-            let geometry = "\(Int(viewSize.width)):\(Int(viewSize.height))"
-            geometry.withCString { player.videoCropGeometry = UnsafeMutablePointer(mutating: $0) }
-        } else {
-            player.videoCropGeometry = nil
-        }
-    }
-
     private func tick() {
         isPlaying = player.isPlaying
         position = player.position
         timeMs = Int(player.time.intValue)
         lengthMs = Int(player.media?.length.intValue ?? 0)
+        let size = player.videoSize
+        if size != videoSize, size.width > 0 { videoSize = size }
         switch player.state {
         case .opening, .buffering:
             isBuffering = !player.isPlaying
@@ -397,18 +412,4 @@ final class PlayerModel: ObservableObject {
             return Track(id: number.int32Value, name: (name as? String) ?? "Track \(number.int32Value)")
         }
     }
-}
-
-/// The view VLC draws into.
-struct VLCSurface: UIViewRepresentable {
-    let player: VLCMediaPlayer
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .black
-        player.drawable = view
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {}
 }
