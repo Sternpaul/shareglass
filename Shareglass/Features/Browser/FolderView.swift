@@ -14,23 +14,14 @@ struct FolderView: View {
     @AppStorage("browser.sortField") private var sortField: SortField = .name
     @AppStorage("browser.sortAscending") private var sortAscending = true
     @AppStorage("browser.showHidden") private var showHidden = false
+    @AppStorage("browser.viewMode") private var viewMode: ViewMode = .list
 
     private var visibleItems: [FileItem] {
         FileListing.prepare(items, sortBy: sortField, ascending: sortAscending, search: search, showHidden: showHidden)
     }
 
     var body: some View {
-        List(visibleItems) { item in
-            row(for: item)
-                .contextMenu {
-                    Button {
-                        infoItem = item
-                    } label: {
-                        Label("Info", systemImage: "info.circle")
-                    }
-                }
-        }
-        .listStyle(.plain)
+        content
         .overlay {
             LoadStateOverlay(
                 isLoading: isLoading && items.isEmpty,
@@ -44,7 +35,7 @@ struct FolderView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filter this folder")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { sortMenu }
+            ToolbarItem(placement: .topBarTrailing) { optionsMenu }
         }
         .refreshable { await load() }
         .task { if items.isEmpty { await load() } }
@@ -57,23 +48,75 @@ struct FolderView: View {
     }
 
     @ViewBuilder
+    private var content: some View {
+        switch viewMode {
+        case .list:
+            List(visibleItems) { item in
+                row(for: item).contextMenu { infoButton(item) }
+            }
+            .listStyle(.plain)
+        case .smallIcons, .largeIcons:
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: viewMode.tileWidth), spacing: 12, alignment: .top)],
+                          spacing: 16) {
+                    ForEach(visibleItems) { item in
+                        tile(for: item).contextMenu { infoButton(item) }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+
+    private func infoButton(_ item: FileItem) -> some View {
+        Button {
+            infoItem = item
+        } label: {
+            Label("Info", systemImage: "info.circle")
+        }
+    }
+
+    @ViewBuilder
     private func row(for item: FileItem) -> some View {
         if item.isDirectory {
             NavigationLink(value: location.appending(item.name)) {
-                FileRow(item: item)
+                FileRow(item: item, location: location)
             }
         } else {
             Button {
                 open(item)
             } label: {
-                FileRow(item: item)
+                FileRow(item: item, location: location)
             }
             .tint(.primary)
         }
     }
 
-    private var sortMenu: some View {
+    @ViewBuilder
+    private func tile(for item: FileItem) -> some View {
+        let tile = FileTile(item: item, location: location, showsDetails: viewMode == .largeIcons)
+        if item.isDirectory {
+            NavigationLink(value: location.appending(item.name)) { tile }
+                .buttonStyle(.plain)
+        } else {
+            Button {
+                open(item)
+            } label: {
+                tile
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var optionsMenu: some View {
         Menu {
+            Picker("View", selection: $viewMode) {
+                ForEach(ViewMode.allCases) { mode in
+                    Label(mode.label, systemImage: mode.symbol).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
             Picker("Sort by", selection: $sortField) {
                 ForEach(SortField.allCases) { Text($0.label).tag($0) }
             }
@@ -81,9 +124,9 @@ struct FolderView: View {
             Divider()
             Toggle("Show hidden files", isOn: $showHidden)
         } label: {
-            Image(systemName: "arrow.up.arrow.down")
+            Image(systemName: "ellipsis.circle")
         }
-        .accessibilityLabel("Sort")
+        .accessibilityLabel("View and sort")
     }
 
     private func open(_ item: FileItem) {
@@ -121,19 +164,43 @@ struct OpenedItem: Identifiable {
     var id: String { item.id }
 }
 
+enum ViewMode: String, CaseIterable, Identifiable {
+    case list, smallIcons, largeIcons
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .list: "List"
+        case .smallIcons: "Small Icons"
+        case .largeIcons: "Large Icons"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .list: "list.bullet"
+        case .smallIcons: "square.grid.3x3"
+        case .largeIcons: "square.grid.2x2"
+        }
+    }
+
+    /// Smallest tile width; the grid fits as many columns as it can.
+    var tileWidth: CGFloat { self == .largeIcons ? 160 : 96 }
+}
+
 struct FileRow: View {
     let item: FileItem
+    let location: Location
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: item.isDirectory ? "folder.fill" : item.kind.symbol)
-                .font(.title3)
-                .foregroundStyle(item.isDirectory ? Color.accentColor : item.kind.tint)
-                .frame(width: 30)
+            ThumbnailView(item: item, location: location, iconFont: .title3)
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name)
                     .lineLimit(2)
-                Text(subtitle)
+                Text(FileTile.subtitle(for: item))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -141,9 +208,90 @@ struct FileRow: View {
         .padding(.vertical, 2)
         .contentShape(Rectangle())
     }
+}
 
-    private var subtitle: String {
+/// A square preview with the name below, for the icon views.
+struct FileTile: View {
+    let item: FileItem
+    let location: Location
+    let showsDetails: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    ThumbnailView(item: item, location: location, iconFont: .system(size: showsDetails ? 56 : 36))
+                }
+                .background(item.isDirectory ? Color.clear : Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            Text(item.name)
+                .font(showsDetails ? .footnote : .caption2)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            if showsDetails {
+                Text(item.isDirectory ? Formatting.date(item.modified) : Formatting.size(item.size))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    static func subtitle(for item: FileItem) -> String {
         let date = Formatting.date(item.modified)
         return item.isDirectory ? date : [Formatting.size(item.size), date].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// The file's preview (photos and videos) or its icon. Loads when it scrolls into view
+/// and stops when it scrolls out again.
+struct ThumbnailView: View {
+    @Environment(AppModel.self) private var model
+    let item: FileItem
+    let location: Location
+    let iconFont: Font
+
+    @State private var image: UIImage?
+
+    init(item: FileItem, location: Location, iconFont: Font = .title3) {
+        self.item = item
+        self.location = location
+        self.iconFont = iconFont
+        _image = State(initialValue: ThumbnailLoader.shared.cached(for: item, in: location))
+    }
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Color.clear
+                    .overlay {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                    .clipped()
+                if item.kind.isVideo {
+                    Image(systemName: "play.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(.black.opacity(0.5), in: Circle())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .padding(4)
+                }
+            } else {
+                Image(systemName: item.isDirectory ? "folder.fill" : item.kind.symbol)
+                    .font(iconFont)
+                    .foregroundStyle(item.isDirectory ? Color.accentColor : item.kind.tint)
+            }
+        }
+        .task(id: item.id) {
+            guard image == nil, ThumbnailLoader.supports(item), let session = model.session else { return }
+            if let loaded = await ThumbnailLoader.shared.thumbnail(for: item, in: location, session: session) {
+                withAnimation(.easeOut(duration: 0.2)) { image = loaded }
+            }
+        }
     }
 }
