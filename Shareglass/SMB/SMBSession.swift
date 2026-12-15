@@ -132,7 +132,7 @@ actor SMBSession {
         let probeTimeout = probeTimeout
         let operationTimeout = operationTimeout
         let task = Task { () throws -> (SMB2Manager, String) in
-            if let old { try? await old.disconnectShare(gracefully: false) }
+            old?.disconnectShare(gracefully: false, completionHandler: nil) // fire and forget
             var failures: [String] = []
             for host in hosts {
                 guard let manager = Self.makeManager(host: host, config: config, password: password) else {
